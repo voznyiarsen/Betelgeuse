@@ -2016,6 +2016,10 @@ private:
                 args.push_back("--expert-frequencies");
                 args.push_back(route_profile.string());
             }
+            if (const char * rec = std::getenv("INK2_RECORD_ROUTING"); rec != nullptr && rec[0] != '\0') {
+                args.push_back("--record-routing");
+                args.push_back(rec);
+            }
             direct_worker = std::make_unique<inkling2_server_worker>();
             if (!direct_worker->start(args)) {
                 throw std::runtime_error("failed to start direct checkpoint engine");
