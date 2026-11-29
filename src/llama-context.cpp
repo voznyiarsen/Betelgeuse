@@ -35,6 +35,9 @@
 #include <string>
 #include <thread>
 #include <cuda_runtime.h>
+#include <linux/io_uring.h>
+#include <liburing.h>
+#include <linux/ioprio.h>
 
 static thread_local double moe_diag_publish_ms = 0.0;
 #include <cmath>
