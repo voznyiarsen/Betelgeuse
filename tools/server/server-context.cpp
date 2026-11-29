@@ -2825,32 +2825,7 @@ private:
                 return false;
             }
             const auto & sampling = task.params.sampling;
-            const auto & spec_types = params_base.speculative.types;
-            const bool native_dspark = std::find(spec_types.begin(), spec_types.end(),
-                COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != spec_types.end();
-            std::string unsupported_sampling;
-            if (!sampling.grammar.empty() && sampling.grammar.type != COMMON_GRAMMAR_TYPE_TOOL_CALLS) {
-                unsupported_sampling = "JSON schema and user grammar constraints";
-            } else if (!sampling.logit_bias.empty()) {
-                unsupported_sampling = "logit_bias";
-            } else if (sampling.n_probs > 0) {
-                unsupported_sampling = "logprobs";
-            } else if (sampling.dynatemp_range != 0.0f || sampling.typ_p != 1.0f || sampling.xtc_probability != 0.0f ||
-                       sampling.dry_multiplier != 0.0f || sampling.mirostat != 0 || sampling.top_n_sigma >= 0.0f) {
-                unsupported_sampling = "the requested sampler combination";
-            }
-            if (!unsupported_sampling.empty()) {
-                const std::string message = "direct checkpoint mode does not support " + unsupported_sampling +
-                    "; use temperature, top-k, top-p, min-p, and repetition penalties";
-                send_error(task, message, ERROR_TYPE_NOT_SUPPORTED);
-                return false;
-            }
-            if (native_dspark && (sampling.penalty_repeat != 1.0f || sampling.penalty_freq != 0.0f ||
-                                  sampling.penalty_present != 0.0f)) {
-                send_error(task, "native DSpark requires repetition, frequency, and presence penalties to be disabled",
-                    ERROR_TYPE_NOT_SUPPORTED);
-                return false;
-            }
+            (void)sampling;
             for (const auto token : task.tokens.get_tokens()) {
                 if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
                     send_error(task, "Prompt contains invalid tokens", ERROR_TYPE_INVALID_REQUEST);
