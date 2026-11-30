@@ -26,8 +26,7 @@
 // 100 MB + 20 KB per ViT token + 32 MB) comes from the tail of the NVFP4 expert pool when the experts are offloaded
 // (those slots are evicted, then handed back empty: the pool refills them on demand), else from free VRAM beyond the
 // margin, and goes back as the encode ends.
-// CBA: the weights cross PCIe at every encode (~650 MB, about 90 ms on this box: most of a small picture's cost); a
-// resident copy when VRAM is free (no offload) is the upgrade.
+// Weights cross PCIe at every encode (~650 MB, ~90 ms) unless resident in VRAM (no offload): then streamed once.
 //
 // Protocol (Hy4-Flash's 1.6b): GEN ... image=<path> ... <ids>, one image= key per <|unused_200054|> of the ids in
 // prompt order; the engine decodes the files, expands each placeholder to its rows x cols image tokens and encodes
@@ -56,6 +55,9 @@ struct Vis {
     bool loaded = false;
     uint16_t* wb = nullptr;    // the BF16 matrices back to back (pinned host)
     float* ws = nullptr;       // the small fp32 tensors (pinned host)
+    uint16_t* wb_gpu = nullptr; // resident GPU copy (when VRAM is free)
+    float* ws_gpu = nullptr;    // resident GPU copy of small tensors
+    bool resident = false;      // true when weights are resident in VRAM
     size_t nb = 0, ns = 0;
     size_t m_patch = 0, m_in = 0, m_out = 0, m_l[VLAYERS][6] = {};   // matrices (q k v o fc1 fc2) in wb
     size_t s_pos = 0, s_cls = 0, s_lnw = 0, s_lnb = 0, s_l[VLAYERS] = {};
@@ -129,6 +131,20 @@ void vis_load() {
     CK(cublasCreate(&g_vis.cb) == CUBLAS_STATUS_SUCCESS ? cudaSuccess : cudaErrorUnknown);
     cublasSetStream(g_vis.cb, cudaStreamPerThread);
     cublasSetMathMode(g_vis.cb, CUBLAS_PEDANTIC_MATH);
+    if (!E.offload) {
+        if (cudaMalloc((void**) &g_vis.wb_gpu, nb * 2) == cudaSuccess &&
+            cudaMalloc((void**) &g_vis.ws_gpu, g_vis.ns * 4) == cudaSuccess) {
+            CK(cudaMemcpy(g_vis.wb_gpu, g_vis.wb, nb * 2, cudaMemcpyHostToDevice));
+            CK(cudaMemcpy(g_vis.ws_gpu, g_vis.ws, g_vis.ns * 4, cudaMemcpyHostToDevice));
+            g_vis.resident = true;
+            std::fprintf(stderr, "[vision] weights resident in VRAM (%.0f MB BF16 + %.1f MB fp32)\n", nb * 2 / 1e6, g_vis.ns * 4 / 1e6);
+        } else {
+            (void) cudaGetLastError();
+            if (g_vis.wb_gpu) { cudaFree(g_vis.wb_gpu); g_vis.wb_gpu = nullptr; }
+            if (g_vis.ws_gpu) { cudaFree(g_vis.ws_gpu); g_vis.ws_gpu = nullptr; }
+            g_vis.resident = false;
+        }
+    }
     g_vis.loaded = true;
     std::fprintf(stderr, "[vision] weights read: %.0f MB BF16 + %.1f MB fp32 in pinned host memory, %.2f s\n", nb * 2 / 1e6,
                  g_vis.ns * 4 / 1e6, (vis_ms() - t0) / 1000);
@@ -321,9 +337,18 @@ std::string vis_run(const ink2img::Picture& pic, float* out) {
     float *y = x + SH, *q = y + SH, *k = q + SH, *v = k + SH, *sc = v + SH;
     cublasSetWorkspace(g_vis.cb, cws, WS_BYTES);
     const cudaStream_t st = cudaStreamPerThread;
-    CK(cudaMemcpyAsync(sm, g_vis.ws, g_vis.ns * 4, cudaMemcpyHostToDevice, st));
-    size_t h2d = g_vis.ns * 4;
+    size_t h2d = 0;
+    if (g_vis.resident) {
+        sm = g_vis.ws_gpu;
+    } else {
+        CK(cudaMemcpyAsync(sm, g_vis.ws, g_vis.ns * 4, cudaMemcpyHostToDevice, st));
+        h2d = g_vis.ns * 4;
+    }
     auto wmat = [&](size_t off, size_t n, float* dst) {   // a BF16 matrix -> fp32 at dst
+        if (g_vis.resident) {
+            kv_bf16_f32<<<kv_grid(n), 256, 0, st>>>(g_vis.wb_gpu + off, dst, n);
+            return;
+        }
         CK(cudaMemcpyAsync(stg, g_vis.wb + off, n * 2, cudaMemcpyHostToDevice, st));
         kv_bf16_f32<<<kv_grid(n), 256, 0, st>>>(stg, dst, n);
         h2d += n * 2;
