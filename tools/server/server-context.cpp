@@ -2830,7 +2830,9 @@ private:
                 return false;
             }
             const auto & sampling = task.params.sampling;
-            (void)sampling;
+            if (sampling.grammar.type == COMMON_GRAMMAR_TYPE_TOOL_CALLS) {
+                SRV_WRN("%s", "direct checkpoint mode does not enforce tool-call grammar; tool calls are parsed from output\n");
+            }
             for (const auto token : task.tokens.get_tokens()) {
                 if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
                     send_error(task, "Prompt contains invalid tokens", ERROR_TYPE_INVALID_REQUEST);
