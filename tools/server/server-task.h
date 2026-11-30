@@ -186,6 +186,9 @@ struct server_task {
     task_params   params;
     server_tokens tokens;
 
+    // image file paths for direct Inkling vision (one per IMAGE_TOKEN placeholder)
+    std::vector<std::string> image_paths;
+
     // only used by CLI, this allow tokenizing CLI inputs on server side
     // we need this because mtmd_context and vocab are not accessible outside of server_context
     bool                    cli = false;

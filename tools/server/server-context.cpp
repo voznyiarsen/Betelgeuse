@@ -393,6 +393,7 @@ struct inkling2_server_worker {
     }
 
     bool generate(const llama_tokens & prompt, int max_new, bool cache_prompt, const common_params_sampling & sampling,
+                  const std::vector<std::string> & image_paths,
                   const std::function<bool(llama_token)> & on_token, inkling2_worker_result & result,
                   std::string & error_message) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -408,6 +409,9 @@ struct inkling2_server_worker {
                 << (sampling.ignore_eos ? 1 : 0) << " cache_prompt=" << (cache_prompt ? 1 : 0) << " seed=" << seed
                 << " repeat_last_n=" << sampling.penalty_last_n << " repeat_penalty=" << sampling.penalty_repeat
                 << " frequency_penalty=" << sampling.penalty_freq << " presence_penalty=" << sampling.penalty_present << ' ';
+        for (const auto & img : image_paths) {
+            command << "image=" << img << ' ';
+        }
         for (size_t i = 0; i < prompt.size(); ++i) {
             if (i != 0) {
                 command << ',';
@@ -1890,7 +1894,7 @@ private:
                 /* reasoning_format      */ params_base.reasoning_format,
                 /* chat_template_kwargs  */ params_base.default_template_kwargs,
                 /* tmpls                 */ std::move(templates),
-                /* allow_image           */ false,
+                /* allow_image           */ true,
                 /* allow_audio           */ false,
                 /* allow_video           */ false,
                 /* enable_thinking       */ params_base.enable_reasoning != 0 && supports_thinking,
@@ -1991,7 +1995,8 @@ private:
                 "bel-inkling2", "--model", dir.string(), "--serve", "--max-context", std::to_string(n_ctx),
                 "--chunk", std::to_string(chunk), "--graph", "1", "--tc", "1", "--kv", direct_kv,
                 "--vram-reserve-mib", "0", "--cpu-threads", std::to_string(cpu_threads),
-                "--kv-grow", "1", "--kv-grow-step", "4096", "--spec", (native_dspark || native_ngram_mod) ? "1" : "0"
+                "--kv-grow", "1", "--kv-grow-step", "4096", "--spec", (native_dspark || native_ngram_mod) ? "1" : "0",
+                "--image-max-tokens", std::to_string(params_base.image_max_tokens > 0 ? params_base.image_max_tokens : 4096)
             };
             if (native_dspark) {
                 const auto & draft = params_base.speculative.draft;
@@ -4499,6 +4504,7 @@ private:
             std::string error;
             bool invalid_token = false;
             const bool ok = direct_worker->generate(prompt, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
+                slot.task->image_paths,
                 [&](llama_token token) {
                     if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
                         invalid_token = true;
@@ -4524,6 +4530,12 @@ private:
                     (error.empty() ? "direct checkpoint generation failed" : error));
                 slot.release();
                 return;
+            }
+
+            // cleanup temp image files
+            for (const auto & img_path : slot.task->image_paths) {
+                std::error_code ec;
+                std::filesystem::remove(img_path, ec);
             }
 
             slot.stats.n_prompt_processed = result.prompt_tokens_processed;
@@ -6454,12 +6466,46 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         // process prompt
         std::vector<server_tokens> inputs;
 
+        // Direct Inkling vision: save extracted image files to temp paths and
+        // replace media markers with IMAGE_TOKEN (200054) placeholders.
+        std::vector<std::string> direct_image_paths;
+        std::string modified_prompt;
+        if (ctx_server.direct_backend && !files.empty()) {
+            const std::string media_marker = get_media_marker();
+            std::string prompt_str = prompt.is_string() ? prompt.get<std::string>() : "";
+            std::filesystem::create_directories("/tmp/opencode");
+            for (size_t i = 0; i < files.size(); i++) {
+                std::string tmp_path = "/tmp/opencode/inkling_img_" + std::to_string(ggml_time_ms()) + "_" + std::to_string(i) + ".bin";
+                std::ofstream f(tmp_path, std::ios::binary);
+                if (f) {
+                    f.write(reinterpret_cast<const char *>(files[i].data()), files[i].size());
+                    f.close();
+                    direct_image_paths.push_back(tmp_path);
+                } else {
+                    SRV_ERR("failed to write temp image file: %s\n", tmp_path.c_str());
+                }
+            }
+            // Replace media markers with IMAGE_TOKEN placeholder (200054)
+            size_t pos = 0;
+            while ((pos = prompt_str.find(media_marker, pos)) != std::string::npos) {
+                prompt_str.replace(pos, media_marker.size(), "<|unused_200054|>");
+                pos += strlen("<|unused_200054|>");
+            }
+            // store modified prompt in a mutable copy for tokenization
+            if (prompt.is_string()) {
+                modified_prompt = prompt_str;
+            }
+        }
+
+        json prompt_to_use_json = (ctx_server.direct_backend && !files.empty() && !modified_prompt.empty())
+            ? json(modified_prompt) : prompt;
+        const json & prompt_to_use = prompt_to_use_json;
         if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
             // This is the case used by OAI compatible chat path with MTMD. TODO It can be moved to the path below.
-            inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
+            inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt_to_use.get<std::string>(), files, ctx_server.init_opt));
         } else {
             // Everything else, including multimodal completions.
-            inputs = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
+            inputs = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt_to_use, true, true, ctx_server.init_opt);
         }
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
@@ -6470,6 +6516,9 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.id = rd.get_new_id();
 
             task.tokens = std::move(inputs[i]);
+            if (ctx_server.direct_backend) {
+                task.image_paths = direct_image_paths;
+            }
             task.params = server_schema::eval_llama_cmpl_schema(
                     ctx_server.vocab,
                     params,
