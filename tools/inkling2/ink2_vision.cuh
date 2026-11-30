@@ -54,8 +54,8 @@ struct Vis {
     std::string dump;          // --dump-image-emb: the image rows of the last encode, float32 [n][2304]
     // weights (pinned host, loaded at the first picture)
     bool loaded = false;
-    uint16_t* wb = nullptr;    // the BF16 matrices back to back
-    float* ws = nullptr;       // the small fp32 tensors
+    uint16_t* wb = nullptr;    // the BF16 matrices back to back (pinned host)
+    float* ws = nullptr;       // the small fp32 tensors (pinned host)
     size_t nb = 0, ns = 0;
     size_t m_patch = 0, m_in = 0, m_out = 0, m_l[VLAYERS][6] = {};   // matrices (q k v o fc1 fc2) in wb
     size_t s_pos = 0, s_cls = 0, s_lnw = 0, s_lnb = 0, s_l[VLAYERS] = {};
@@ -67,6 +67,11 @@ struct Vis {
     float* emb = nullptr;            // pinned [rows][H]: the image rows of this prompt
     size_t emb_cap = 0;
     bool pending = false;            // the prompt being read has image rows to put in
+    // encoded-image cache: keyed by picture pixel hash, stores encoded rows
+    struct CacheEntry { std::vector<float> data; int n; };
+    std::map<uint64_t, CacheEntry> cache;
+    size_t cache_bytes = 0;
+    size_t cache_max_bytes = 64 * 1024 * 1024;   // 64 MB (~7 images at H=2304, 1000 tokens each)
 } g_vis;
 
 double vis_ms() {
@@ -441,8 +446,21 @@ std::string vis_encode(size_t start) {
     for (size_t i = 0; i < g_vis.spans.size(); ++i) {
         const Vis::Span& s = g_vis.spans[i];
         if ((size_t) (s.pos + s.n) <= start) continue;
+        auto cit = g_vis.cache.find(s.key);
+        if (cit != g_vis.cache.end()) {
+            std::memcpy(g_vis.emb + s.row * H, cit->second.data.data(), (size_t) s.n * H * 4);
+            continue;
+        }
         const std::string e = vis_run(g_vis.pics[i], g_vis.emb + s.row * H);
         if (!e.empty()) return e;
+        const size_t entry_bytes = (size_t) s.n * H * 4;
+        if (g_vis.cache_bytes + entry_bytes <= g_vis.cache_max_bytes) {
+            Vis::CacheEntry entry;
+            entry.data.assign(g_vis.emb + s.row * H, g_vis.emb + s.row * H + (size_t) s.n * H);
+            entry.n = s.n;
+            g_vis.cache[s.key] = std::move(entry);
+            g_vis.cache_bytes += entry_bytes;
+        }
     }
     g_vis.pics.clear();   // (the patches: up to tens of MB a picture)
     if (!g_vis.dump.empty()) {
