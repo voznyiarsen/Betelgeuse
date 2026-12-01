@@ -3085,6 +3085,10 @@ struct Engine {
     cudaEvent_t ev_fork = nullptr, ev_join = nullptr, ev_fetch_start = nullptr, ev_fetch_partA = nullptr, ev_fetch_done = nullptr;
     cudaEvent_t ev_pf_start = nullptr, ev_pf_done = nullptr;
     cudaEvent_t ev_pre_start = nullptr, ev_pre_done = nullptr;
+    cudaStream_t mw_stream = nullptr;   // MoE weight prefetch stream (overlaps weight reads with compute)
+    uint8_t* mw_buf[2] = {nullptr, nullptr};   // double-buffered staging for prefetched expert weights
+    int mw_idx = 0;                        // current staging buffer index
+    size_t mw_size = 0;                    // staging buffer size per layer (bytes)
     VRange vpool_nv, vpool_mx;   // --kv-grow: the pools as growable ranges (owner / stamp sized for every expert)
     int *slot_of = nullptr, *owner_nv = nullptr, *owner_mx = nullptr, *nfetch = nullptr;
     bool oracle_on = false;      // INK2_ORACLE=1: CPU AVX-VNNI INT8 predictive conveyor
@@ -3868,6 +3872,7 @@ void setup_offload() {
         CK(cudaDeviceGetStreamPriorityRange(&low_p, &high_p));
         CK(cudaStreamCreateWithPriority(&E.fetch_stream, cudaStreamNonBlocking, high_p));
         CK(cudaStreamCreateWithPriority(&E.pf_stream, cudaStreamNonBlocking, low_p));
+        CK(cudaStreamCreateWithFlags(&E.mw_stream, cudaStreamNonBlocking));
     }
     CK(cudaEventCreateWithFlags(&E.ev_fetch_start, cudaEventDisableTiming));
     CK(cudaEventCreateWithFlags(&E.ev_fetch_partA, cudaEventDisableTiming));
@@ -3875,6 +3880,9 @@ void setup_offload() {
     E.fsrc = (const uint8_t**) dalloc(FETCH_MAX * sizeof(void*));
     E.fdst = (uint8_t**) dalloc(FETCH_MAX * sizeof(void*));
     E.fbytes = (unsigned long long*) dalloc(8);
+    E.mw_size = (size_t) NE * (sizeof(void*) + sizeof(void*) + sizeof(float) + sizeof(float)); // tA + tB + f13 + f2
+    CK(cudaMalloc(&E.mw_buf[0], E.mw_size * 2));
+    CK(cudaMalloc(&E.mw_buf[1], E.mw_size * 2));
     std::fprintf(stderr, "offload: %.2f GiB free after the rest, reserve %d MiB -> %d NVFP4 + %d MXFP8 expert slots "
                          "(%.2f GiB, %.0f %% of the experts)\n", fr / 1073741824.0, E.reserve_mib, E.nslot_nv, E.nslot_mx,
                  ((size_t) E.nslot_nv * ex_bytes(0) + (size_t) E.nslot_mx * MX_BYTES) / 1073741824.0,
@@ -6064,6 +6072,32 @@ void moe(const Layer& Y, const float* x, const float* r, float* mhist, const flo
 }
 
 // one layer application: input E.h, block states Bbuf[0..nB], output E.out + optional stack_out
+// Prefetch the next layer's expert weight metadata (tA, tB, f13, f2 tables) into L2 cache
+// before its MoE computation. Each table is NE entries; copying them on a separate stream
+// brings the pointers into L2 ahead of the kernel that reads them.
+static void prefetch_layer_weights(int l) {
+    if (!E.mw_stream || !E.mw_buf[0] || !E.mw_buf[1]) return;
+    const int next = l + 1;
+    if (next >= NL) return;
+    const size_t tsz = (size_t) NE * sizeof(void*);   // tA / tB: 128 pointers
+    const size_t fsz = (size_t) NE * sizeof(float);   // f13 / f2: 128 floats
+    uint8_t* dst = E.mw_buf[E.mw_idx];
+    E.mw_idx ^= 1;
+    // tA table: device pointers to each expert's part-A (gate+up) weight data
+    CK(cudaMemcpyAsync(dst, E.tabA + (size_t) next * NE, tsz, cudaMemcpyDeviceToDevice, E.mw_stream));
+    dst += tsz;
+    // tB table: device pointers to each expert's part-B (down) weight data
+    CK(cudaMemcpyAsync(dst, E.tabB + (size_t) next * NE, tsz, cudaMemcpyDeviceToDevice, E.mw_stream));
+    dst += tsz;
+    // f13 table: per-expert part-A scale factors (nullptr for MXFP8 / GGUF layers)
+    if (E.L[next].ex.f13)
+        CK(cudaMemcpyAsync(dst, E.L[next].ex.f13, fsz, cudaMemcpyDeviceToDevice, E.mw_stream));
+    dst += fsz;
+    // f2 table: per-expert part-B scale factors
+    if (E.L[next].ex.f2)
+        CK(cudaMemcpyAsync(dst, E.L[next].ex.f2, fsz, cudaMemcpyDeviceToDevice, E.mw_stream));
+}
+
 void layer_forward(int l, Slot& S, int nB, const float* msgs, float* stack_out) {
     const Layer& Y = E.L[l];
     float* stack_h = E.Bbuf + (size_t) nB * H;
@@ -6123,6 +6157,7 @@ void layer_forward(int l, Slot& S, int nB, const float* msgs, float* stack_out) 
         message_gates(1, g1, x1, m1, y1, nw1, yn1);
     }
     moe(Y, E.mn, r, S.mhist, Y.mlp_conv, E.out, stack_out);
+    prefetch_layer_weights(l);   // prefetch next layer's weight metadata into L2
 }
 
 // token tok's embedding row (host table, BF16 or Q8_0) as fp32
@@ -6187,6 +6222,7 @@ void forward_device() {
     if (run_promote) promote_fork();
     rms(E.emb_in, E.embed_norm, E.h, H, E.Bbuf);
     int nB = 0, visit = 0;
+    prefetch_layer_weights(-1);   // prefetch layer 0's weight metadata into L2
     const bool orc_coda = E.oracle_ready && E.gpu_fetch_active && E.oracle_io_d && E.oracle_rt && E.oracle_rt->coda_enabled();
     const bool orc_pre  = E.oracle_ready && E.gpu_fetch_active && E.oracle_io_d && E.oracle_rt && E.oracle_rt->pre_enabled();
     const int coda_tap_v = E.oracle_rt ? (E.oracle_rt->coda_tap_index() == 3 ? 29 : 17) : 17;
