@@ -158,17 +158,10 @@ struct I2O2Model {
 };
 
 #if defined(__x86_64__) || defined(_M_X64)
-__attribute__((target("avx2,avxvnni,fma")))
-static inline int32_t hsum_epi32(__m256i v) {
-    const __m128i lo = _mm256_castsi256_si128(v);
-    const __m128i hi = _mm256_extracti128_si256(v, 1);
-    __m128i s = _mm_add_epi32(lo, hi);
-    s = _mm_hadd_epi32(s, s);
-    s = _mm_hadd_epi32(s, s);
-    return _mm_cvtsi128_si32(s);
+static inline int32_t hsum_epi32(__m512i v) {
+    return _mm512_reduce_add_epi32(v);
 }
 
-__attribute__((target("avx2,avxvnni,fma")))
 static void gemv_vnni_rows(const Q8Mat & mat, const uint8_t * __restrict__ x_u8,
                            const float * __restrict__ bias, const float * __restrict__ res_add,
                            float * __restrict__ y, int r0, int r1, float act_scale, bool silu) {
@@ -182,16 +175,16 @@ static void gemv_vnni_rows(const Q8Mat & mat, const uint8_t * __restrict__ x_u8,
         const int8_t * w1 = W + (size_t) (r + 1) * K;
         const int8_t * w2 = W + (size_t) (r + 2) * K;
         const int8_t * w3 = W + (size_t) (r + 3) * K;
-        __m256i acc0 = _mm256_setzero_si256();
-        __m256i acc1 = _mm256_setzero_si256();
-        __m256i acc2 = _mm256_setzero_si256();
-        __m256i acc3 = _mm256_setzero_si256();
-        for (int k = 0; k < K; k += 32) {
-            const __m256i xv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(x_u8 + k));
-            acc0 = _mm256_dpbusd_epi32(acc0, xv, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w0 + k)));
-            acc1 = _mm256_dpbusd_epi32(acc1, xv, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w1 + k)));
-            acc2 = _mm256_dpbusd_epi32(acc2, xv, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w2 + k)));
-            acc3 = _mm256_dpbusd_epi32(acc3, xv, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w3 + k)));
+        __m512i acc0 = _mm512_setzero_si512();
+        __m512i acc1 = _mm512_setzero_si512();
+        __m512i acc2 = _mm512_setzero_si512();
+        __m512i acc3 = _mm512_setzero_si512();
+        for (int k = 0; k < K; k += 64) {
+            const __m512i xv = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(x_u8 + k));
+            acc0 = _mm512_dpbusd_epi32(acc0, xv, _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w0 + k)));
+            acc1 = _mm512_dpbusd_epi32(acc1, xv, _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w1 + k)));
+            acc2 = _mm512_dpbusd_epi32(acc2, xv, _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w2 + k)));
+            acc3 = _mm512_dpbusd_epi32(acc3, xv, _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w3 + k)));
         }
         const int32_t d[4] = {
             hsum_epi32(acc0) - zp[r + 0],
@@ -207,10 +200,10 @@ static void gemv_vnni_rows(const Q8Mat & mat, const uint8_t * __restrict__ x_u8,
     }
     for (; r < r1; ++r) {
         const int8_t * wr = W + (size_t) r * K;
-        __m256i acc = _mm256_setzero_si256();
-        for (int k = 0; k < K; k += 32) {
-            const __m256i xv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(x_u8 + k));
-            acc = _mm256_dpbusd_epi32(acc, xv, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr + k)));
+        __m512i acc = _mm512_setzero_si512();
+        for (int k = 0; k < K; k += 64) {
+            const __m512i xv = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(x_u8 + k));
+            acc = _mm512_dpbusd_epi32(acc, xv, _mm512_loadu_si512(reinterpret_cast<const __m512i *>(wr + k)));
         }
         const int32_t d = hsum_epi32(acc) - zp[r];
         float v = (float) d * (act_scale * rs[r]) + (bias ? bias[r] : 0.0f);
@@ -220,7 +213,6 @@ static void gemv_vnni_rows(const Q8Mat & mat, const uint8_t * __restrict__ x_u8,
 }
 
 template <int TB>
-__attribute__((target("avx2,avxvnni,fma")))
 static void gemm_vnni_batch_t(const Q8Mat & mat, const uint8_t * __restrict__ X_u8,
                               const float * __restrict__ bias, const float * __restrict__ res_add,
                               float * __restrict__ Y, int r0, int r1, const float * __restrict__ act_scale,
@@ -237,18 +229,18 @@ static void gemm_vnni_batch_t(const Q8Mat & mat, const uint8_t * __restrict__ X_
         for (; r + 1 < r1; r += 2) {
             const int8_t * w0 = W + (size_t) (r + 0) * K;
             const int8_t * w1 = W + (size_t) (r + 1) * K;
-            __m256i a0[TB], a1[TB];
+            __m512i a0[TB], a1[TB];
             for (int t = 0; t < TB; ++t) {
-                a0[t] = _mm256_setzero_si256();
-                a1[t] = _mm256_setzero_si256();
+                a0[t] = _mm512_setzero_si512();
+                a1[t] = _mm512_setzero_si512();
             }
-            for (int k = 0; k < K; k += 32) {
-                const __m256i wv0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w0 + k));
-                const __m256i wv1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w1 + k));
+            for (int k = 0; k < K; k += 64) {
+                const __m512i wv0 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w0 + k));
+                const __m512i wv1 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(w1 + k));
                 for (int t = 0; t < TB; ++t) {
-                    const __m256i xv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(xp[t] + k));
-                    a0[t] = _mm256_dpbusd_epi32(a0[t], xv, wv0);
-                    a1[t] = _mm256_dpbusd_epi32(a1[t], xv, wv1);
+                    const __m512i xv = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(xp[t] + k));
+                    a0[t] = _mm512_dpbusd_epi32(a0[t], xv, wv0);
+                    a1[t] = _mm512_dpbusd_epi32(a1[t], xv, wv1);
                 }
             }
             const float b0 = bias ? bias[r + 0] : 0.0f;
@@ -272,13 +264,13 @@ static void gemm_vnni_batch_t(const Q8Mat & mat, const uint8_t * __restrict__ X_
     }
     for (; r < r1; ++r) {
         const int8_t * wr = W + (size_t) r * K;
-        __m256i acc[TB];
-        for (int t = 0; t < TB; ++t) acc[t] = _mm256_setzero_si256();
-        for (int k = 0; k < K; k += 32) {
-            const __m256i wv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(wr + k));
+        __m512i acc[TB];
+        for (int t = 0; t < TB; ++t) acc[t] = _mm512_setzero_si512();
+        for (int k = 0; k < K; k += 64) {
+            const __m512i wv = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(wr + k));
             for (int t = 0; t < TB; ++t) {
-                const __m256i xv = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(xp[t] + k));
-                acc[t] = _mm256_dpbusd_epi32(acc[t], xv, wv);
+                const __m512i xv = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(xp[t] + k));
+                acc[t] = _mm512_dpbusd_epi32(acc[t], xv, wv);
             }
         }
         const float b = bias ? bias[r] : 0.0f;
@@ -293,7 +285,6 @@ static void gemm_vnni_batch_t(const Q8Mat & mat, const uint8_t * __restrict__ X_
     }
 }
 
-__attribute__((target("avx2,avxvnni,fma")))
 static void gemm_vnni_batch_rows(const Q8Mat & mat, const uint8_t * __restrict__ X_u8,
                                  const float * __restrict__ bias, const float * __restrict__ res_add,
                                  float * __restrict__ Y, int r0, int r1, const float * __restrict__ act_scale,
@@ -1197,7 +1188,7 @@ bool ConveyorRuntime::init(const OracleConfig & cfg, OracleHostIO * io, const fl
     impl_->io = io;
     impl_->bio = batch_io;
 #if defined(__x86_64__) || defined(_M_X64)
-    impl_->use_vnni = __builtin_cpu_supports("avxvnni") && __builtin_cpu_supports("avx2");
+    impl_->use_vnni = (__builtin_cpu_supports("avxvnni") || __builtin_cpu_supports("avx512vnni")) && __builtin_cpu_supports("avx2");
     impl_->use_avx2_f16c = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("f16c") && __builtin_cpu_supports("fma");
 #endif
     bool ok = true;
