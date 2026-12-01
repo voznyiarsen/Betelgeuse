@@ -1853,8 +1853,8 @@ private:
                     throw std::runtime_error("native ngram-mod n-match must be between 1 and 256");
                 }
             }
-            const int direct_cache_mib = native_dspark && params_base.cache_ram_explicit ? params_base.cache_ram_mib : 0;
-            if (direct_cache_mib < 0) {
+            const int direct_cache_mib = params_base.cache_ram_explicit ? params_base.cache_ram_mib : 0;
+            if (native_dspark && direct_cache_mib < 0) {
                 throw std::runtime_error("native DSpark requires a finite --cache-ram budget");
             }
             direct_ctx_train = text_config.value("max_position_embeddings", 262144);
@@ -2001,12 +2001,12 @@ private:
             if (native_dspark) {
                 const auto & draft = params_base.speculative.draft;
                 args.insert(args.end(), {"--draft-checkpoint", draft_path.string(), "--spec-draft-n-max", std::to_string(draft.n_max)});
-                if (direct_cache_mib > 0) {
-                    args.insert(args.end(), {"--conversation-cache-mib", std::to_string(direct_cache_mib)});
-                }
             } else if (native_ngram_mod) {
                 args.insert(args.end(), {"--spec-ngram-mod", "1", "--spec-ngram-mod-n-match", std::to_string(native_ngram_match),
                     "--spec-ngram-mod-n-min", std::to_string(native_ngram_min), "--spec-ngram-mod-n-max", std::to_string(native_ngram_max)});
+            }
+            if (direct_cache_mib > 0) {
+                args.insert(args.end(), {"--conversation-cache-mib", std::to_string(direct_cache_mib)});
             }
             if (allow_tuning_override && !native_dspark && !native_ngram_mod) {
                 for (const auto & [env_name, option] : {
