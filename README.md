@@ -160,6 +160,28 @@ See [GUI and TUI](docs/gui-tui.md) for remote connections, API keys and controls
 - [Dashboard and terminal monitor](docs/gui-tui.md)
 - [Full engine guide and environment settings](docs/betelgeuse.md)
 
+## Conversation cache
+
+Direct Inkling mode supports an optional host-RAM conversation cache in addition to per-request
+`cache_prompt`, which keeps the live conversation in the active slot and defaults to enabled.
+Requests that disable `cache_prompt` bypass both.
+
+- Standalone `bel-inkling2 --serve`: `--conversation-cache-mib N` enables the cache with an `N`
+  MiB host-memory budget; it is off by default (`0`). `--conversation-cache-min-tokens N` sets the
+  shortest conversation that is parked; the default is `512`.
+- `bel-server` in direct Inkling mode: explicitly setting `--cache-ram N` with `N > 0`, or
+  `cache-ram = N` in a router preset, enables the cache with an `N` MiB budget. `--cache-ram 0`
+  disables it, and leaving it unset keeps direct mode off. `cache_prompt` can still be disabled per
+  request.
+
+At each prompt end the engine saves a checkpoint in page-locked host memory, and a request that
+shares a prefix restores the longest matching parked state instead of re-reading it. Conversations
+are evicted least-recently-used under the budget. The cache uses the engine's selected KV format
+and does not change model outputs. It reduces prompt-processing time and time to first token for
+multi-turn or interleaved conversations; it does not change decode throughput, and a first request
+with no cached prefix pays the checkpoint-save cost. See `tools/inkling2/ink2_session.cuh` and
+`tools/inkling2/ink2_engine.cu` for the engine contract.
+
 ## Limitations
 
 - MLA/CISA is experimental. The documented 262K profile uses six latent visits and two native
