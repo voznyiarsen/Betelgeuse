@@ -6300,7 +6300,7 @@ server_context_meta server_context::get_meta() const {
             /* model_path              */ impl->params_base.model.path,
             /* model_output_modalities */ {"text"},
             /* has_mtmd                */ false,
-            /* has_inp_image           */ false,
+            /* has_inp_image           */ true,
             /* has_inp_audio           */ false,
             /* has_inp_video           */ false,
             /* has_cap_chat            */ true,
