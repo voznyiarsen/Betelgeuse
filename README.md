@@ -82,9 +82,19 @@ it can be loaded by a GGUF build.
 
 ## Performance
 
-The v0.8.0 figures below are the complete validated release measurements. Hardware: Linux x86-64,
-RTX 3060 12 GB, Intel Core i5-12400 and 16 GB single-channel DDR4. Decode was greedy and
-non-speculative.
+**Local rig measurements, not upstream release figures.** Linux x86-64; NVIDIA RTX 3060 12 GB
+(SM86); Intel Core i5-11400F with AVX-512 VNNI and no standalone AVX-VNNI; 16 GB-class
+single-channel DDR4-2933; 5 engine CPU threads. Native Inkling-2-Mini at 131,072-token context,
+imageless, greedy, non-speculative decoding with DSpark and ngram-mod off; `INK2_ORACLE=1`,
+`INK2_ORACLE_TAU=0.22`; 4,096-token prefill chunk and `--tc 1`.
+
+On this rig, **~37.3 tok/s poetry / ~33.4 tok/s code** with Oracle (~+8% versus ~35.8 / ~31.1
+tok/s Oracle-off), and **~785 tok/s prefill at 4,216 tokens**. The v0.8.0 and v0.9.0 results below
+are separate historical release measurements, not this rig.
+
+Fresh A/B/C conversation-cache and Oracle measurements, including exact controls, per-request TTFT,
+sample statistics, raw timings, output hashes, and reproducibility notes:
+[Betelgeuse A/B/C benchmark](docs/betelgeuse-abc-benchmark.md).
 
 ### v0.8.0 historical results
 
