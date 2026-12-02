@@ -4505,27 +4505,30 @@ private:
             inkling2_worker_result result;
             std::string error;
             bool invalid_token = false;
-            const bool ok = direct_worker->generate(prompt, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
-                slot.task->image_paths,
-                [&](llama_token token) {
-                    if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
-                        invalid_token = true;
-                        return false;
-                    }
-                    completion_token_output output;
-                    output.tok = token;
-                    const bool accept_special = params_base.special ||
-                        slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
-                    output.text_to_send = common_token_to_piece(vocab, token, accept_special);
-                    output.prob = 1.0f;
-                    ++slot.stats.n_gen;
-                    const int64_t t_now = ggml_time_us();
-                    if (slot.stats.n_gen == 1) {
-                        slot.stats.set_prompt_last(t_now);
-                    }
-                    slot.stats.update_gen_last();
-                    return process_token(output, slot);
-                }, result, error);
+            bool ok = false;
+            queue_tasks.yield_to_queue([&]() {
+                ok = direct_worker->generate(prompt, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
+                    slot.task->image_paths,
+                    [&](llama_token token) {
+                        if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
+                            invalid_token = true;
+                            return false;
+                        }
+                        completion_token_output output;
+                        output.tok = token;
+                        const bool accept_special = params_base.special ||
+                            slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
+                        output.text_to_send = common_token_to_piece(vocab, token, accept_special);
+                        output.prob = 1.0f;
+                        ++slot.stats.n_gen;
+                        const int64_t t_now = ggml_time_us();
+                        if (slot.stats.n_gen == 1) {
+                            slot.stats.set_prompt_last(t_now);
+                        }
+                        slot.stats.update_gen_last();
+                        return process_token(output, slot);
+                    }, result, error);
+            });
 
             if (!ok || invalid_token) {
                 send_error(slot, invalid_token ? "direct checkpoint engine returned an out-of-range token" :

@@ -94,7 +94,11 @@ static server_http_context::handler_t ex_wrapper(server_http_context::handler_t 
             json error_data = format_error_response(message, error);
             res->status = json_value(error_data, "code", 500);
             res->data = safe_json_to_str({{ "error", error_data }});
-            SRV_WRN("got exception: %s\n", res->data.c_str());
+            if (message.find("request cancelled") != std::string::npos) {
+                SRV_DBG("request cancelled: %s\n", res->data.c_str());
+            } else {
+                SRV_WRN("got exception: %s\n", res->data.c_str());
+            }
         } catch (const std::exception & e) {
             SRV_ERR("got another exception: %s | while handling exception: %s\n", e.what(), message.c_str());
             res->data = "Internal Server Error";

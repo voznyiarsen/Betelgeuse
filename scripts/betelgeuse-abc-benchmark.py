@@ -109,9 +109,10 @@ def numeric_mean(values):
 
 
 def aggregate(records):
-    keys = ['decode_tok_s', 'prefill_tok_s', 'prompt_ms', 'prompt_n', 'cached_n', 'predicted_ms', 'predicted_n', 'external_wall_ms']
+    keys = ['decode_tok_s', 'prefill_tok_s', 'prompt_ms', 'prompt_n', 'cached_n', 'predicted_ms', 'predicted_n', 'transition_ms', 'external_wall_ms']
     result = {'n': len(records)}
     result['ttft_ms_per_request'] = [r.get('ttft_ms') for r in records]
+    result['transition_ms_per_request'] = [r.get('transition_ms') for r in records]
     for key in keys:
         vals = [r[key] for r in records if isinstance(r.get(key), (int, float)) and math.isfinite(float(r[key]))]
         result[key] = {
@@ -131,6 +132,7 @@ def aggregate(records):
     result['effective_decode_tok_s_total'] = predicted_n / (predicted_ms / 1000.0) if predicted_ms > 0 else None
     result['sum_server_prompt_ms'] = prompt_ms
     result['sum_server_predicted_ms'] = predicted_ms
+    result['sum_server_transition_ms'] = sum(r.get('transition_ms', 0) or 0 for r in records)
     return result
 
 
@@ -164,6 +166,10 @@ def run_config(label, title, oracle, cache_ram):
             startup_started = time.perf_counter()
             wait_ready(base, proc)
             _, load_elapsed = request(base + '/models/load', {'model': MODEL}, timeout=1200)
+            try:
+                telemetry_after_load, _ = request(base + f'/betelgeuse/telemetry?model={MODEL}', timeout=10)
+            except Exception:
+                telemetry_after_load = None
             startup_s = time.perf_counter() - startup_started + 0.0
             # `load_elapsed` is included in startup_s by construction; no need to add it again.
             session_started = time.perf_counter()
@@ -191,6 +197,10 @@ def run_config(label, title, oracle, cache_ram):
                 req_started = time.perf_counter()
                 response, external_http_s = request(base + '/v1/chat/completions', payload)
                 external_wall_s = time.perf_counter() - req_started
+                try:
+                    telemetry, _ = request(base + f'/betelgeuse/telemetry?model={MODEL}', timeout=10)
+                except Exception:
+                    telemetry = None
                 choice = response['choices'][0]
                 message = choice.get('message') or {}
                 timings = response.get('timings') or {}
@@ -219,6 +229,8 @@ def run_config(label, title, oracle, cache_ram):
                     'output_sha256': hashlib.sha256(canonical.encode()).hexdigest(),
                     'content_sha256': hashlib.sha256(content.encode()).hexdigest(),
                     'reasoning_sha256': hashlib.sha256(reasoning.encode()).hexdigest(),
+                    'memory': (((telemetry or {}).get('memory')) if isinstance(telemetry, dict) else None),
+                    'telemetry': telemetry,
                     'content': content,
                     'reasoning_content': reasoning,
                     'raw_timings': timings,
@@ -256,6 +268,8 @@ def run_config(label, title, oracle, cache_ram):
                 'startup_s_excluded': startup_s,
                 'time_spent_benchmarking_s': session_wall_s,
                 'sum_external_wall_s': sum(r['external_wall_ms'] for r in records) / 1000.0,
+                'memory_after_load': (((telemetry_after_load or {}).get('memory')) if isinstance(telemetry_after_load, dict) else None),
+                'telemetry_after_load': telemetry_after_load,
                 'requests': records,
                 'aggregate': aggregate(records),
             }
@@ -279,10 +293,17 @@ def main():
         print(f'Running {label}: {title}', flush=True)
         result = run_config(label, title, oracle, cache_ram)
         results.append(result)
+        mem = result.get('memory_after_load') or {}
         print(json.dumps({
             'label': label,
             'time_spent_benchmarking_s': result['time_spent_benchmarking_s'],
-            'aggregate': {k: result['aggregate'].get(k, {}).get('mean') if isinstance(result['aggregate'].get(k), dict) else result['aggregate'].get(k) for k in ['decode_tok_s','prefill_tok_s']}, 'ttft_ms_per_request': result['aggregate']['ttft_ms_per_request'],
+            'aggregate': {k: result['aggregate'].get(k, {}).get('mean') if isinstance(result['aggregate'].get(k), dict) else result['aggregate'].get(k) for k in ['decode_tok_s', 'prefill_tok_s', 'transition_ms']},
+            'ttft_ms_per_request': result['aggregate']['ttft_ms_per_request'],
+            'transition_ms_per_request': result['aggregate']['transition_ms_per_request'],
+            'memory_after_load': {
+                'vram': (mem.get('vram') or {}),
+                'system_ram': (mem.get('system_ram') or {}),
+            },
             'sum_prompt_n': result['aggregate']['sum_prompt_n'],
             'sum_cached_n': result['aggregate']['sum_cached_n'],
             'output_sha256': [r['output_sha256'] for r in result['requests']],
@@ -295,7 +316,7 @@ def main():
         'base_inkling_section': SECTION,
         'prompt_files': [str(PROMPTS / f'{i}.md') for i in (1,2,3)],
         'prompt_sha256': {str(i): hashlib.sha256((PROMPTS / f'{i}.md').read_bytes()).hexdigest() for i in (1,2,3)},
-        'method': 'fresh router process per benchmark; model preloaded; same conversation; prompts 1,2,3; no warmup; TTFT separate per request; arithmetic mean for Decode/Prefill; external total wall time',
+        'method': 'fresh router process per benchmark; model preloaded; same conversation; prompts 1,2,3; no warmup; TTFT and transition_ms separate per request; arithmetic mean for Decode/Prefill/transition_ms; external total wall time',
         'configs': results,
     }
     OUTPUT_JSON.write_text(json.dumps(output, indent=2, sort_keys=True) + '\n')

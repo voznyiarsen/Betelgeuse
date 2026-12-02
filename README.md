@@ -120,6 +120,8 @@ Windows support in this release is for GGUF; the native Inkling engine and oracl
 | **B**     | Disabled | `cache-ram=4096`, enabled | 34.150 ± 2.896 | 638.342 ± 380.962 |                      91.051 |
 | **C**     | Enabled  | `cache-ram=0`, disabled   | 37.850 ± 3.205 | 696.594 ± 422.218 |                      89.518 |
 
+**IMPORTANT NOTE:** Actual decode/prefill speeds may be lower, these benchmarks were done in a controlled environment.
+
 ### Hardware setup from upstream Betelgeuse-AI/Betelgeuse
 
 #### v0.8.0-0.9.0
