@@ -37,8 +37,8 @@ Exactly **3 requests** per benchmark. **TTFT is not averaged**; all three reques
 
 ## Methodology / reproducibility
 
-- Source command: `python3 /home/user/work/betelgeuse-abc-benchmark.py`.
-- Base preset: `/home/user/work/models.ini`, SHA-256 `9bb6fec5a605ba96b9d37e45b686e473f26bfb0c6679619a24609eb24fe5eb07`.
+- Source command: `python3 ../../betelgeuse-abc-benchmark.py`.
+- Base preset: `../../models.ini`, SHA-256 `9bb6fec5a605ba96b9d37e45b686e473f26bfb0c6679619a24609eb24fe5eb07`.
 - Base sections preserved: `[*]` plus `[Inkling-2-Mini-Uncensored-131k]`; generated per-run presets only change the Inkling `cache-ram`.
 - Router mode: `fresh router process per benchmark; model preloaded; same conversation; prompts 1,2,3; no warmup; TTFT separate per request; arithmetic mean for Decode/Prefill; external total wall time`.
 - Fresh `bel-server` process per benchmark; `/models/load` called before timer; model loading and startup excluded; no warmup request; no cache carried between benchmarks.
@@ -83,6 +83,6 @@ Output SHA-256 is over canonical `content`, `reasoning_content`, and `finish_rea
 
 ## Raw data
 
-- Raw JSON: `/home/user/work/betelgeuse-abc-benchmark.json`
-- Server logs: `/mnt/scratch/junk/betelgeuse-bench-{A,B,C}-server.log`
-- Generated presets: `/mnt/scratch/junk/betelgeuse-bench-{A,B,C}.ini`
+- Raw JSON: `../../betelgeuse-abc-benchmark.json`
+- Server logs: `../../../../../mnt/scratch/junk/betelgeuse-bench-{A,B,C}-server.log`
+- Generated presets: `../../../../../mnt/scratch/junk/betelgeuse-bench-{A,B,C}.ini`
