@@ -30,12 +30,15 @@ common_chat_params common_chat_params_init_inkling2(const common_chat_template &
     data.supports_thinking = true;
     data.thinking_start_tag = THINK_START;
     data.thinking_end_tags  = { MSG_END };
-    data.preserved_tokens   = { THINK_START, TEXT_START, TOOL_START, MSG_END };
+    data.preserved_tokens   = { "<|message_model|>", THINK_START, TEXT_START, TOOL_START, MSG_END };
+
+    inkling_split_media(data.prompt);
+
     data.message_delimiters = {
-        { COMMON_CHAT_ROLE_ASSISTANT, "<|message_model|><|content_text|>" },
-        { COMMON_CHAT_ROLE_USER,      "<|message_user|><|content_text|>"  },
-        { COMMON_CHAT_ROLE_TOOL,      "<|message_tool|>"                  },
-        { COMMON_CHAT_ROLE_SYSTEM,    "<|message_system|><|content_text|>" },
+        { COMMON_CHAT_ROLE_ASSISTANT, "<|message_model|>"   },
+        { COMMON_CHAT_ROLE_USER,      "<|message_user|>"    },
+        { COMMON_CHAT_ROLE_SYSTEM,    "<|message_system|>"  },
+        { COMMON_CHAT_ROLE_TOOL,      "<|message_tool|>"    },
     };
 
     if (inputs.has_continuation()) {
@@ -53,13 +56,14 @@ common_chat_params common_chat_params_init_inkling2(const common_chat_template &
     auto include_grammar     = has_response_format || (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE);
 
     data.parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
+        auto header    = p.literal("<|message_model|>");
         auto reasoning = p.eps();
         if (extract_reasoning) {
-            reasoning = p.zero_or_more(THINK_START + p.reasoning(p.until(MSG_END)) + MSG_END);
+            reasoning = p.zero_or_more(p.optional(header) + THINK_START + p.reasoning(p.until(MSG_END)) + MSG_END);
         }
 
         if (has_response_format) {
-            return reasoning + p.optional(p.literal(TEXT_START)) +
+            return reasoning + p.optional(header) + p.optional(p.literal(TEXT_START)) +
                    p.content(p.schema(p.json(), "response-format", inputs.json_schema)) + p.optional(p.literal(MSG_END)) + p.end();
         }
 
@@ -87,14 +91,15 @@ common_chat_params common_chat_params_init_inkling2(const common_chat_template &
             auto max_calls  = inputs.parallel_tool_calls ? -1 : 1;
             auto calls      = p.trigger_rule("tool-call", p.repeat(call, 1, max_calls));
             auto tool_part  = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? calls : p.optional(calls);
-            auto content_msg = TEXT_START + p.content(p.until(MSG_END)) + MSG_END;
+            auto content_msg = p.optional(header) + TEXT_START + p.content(p.until(MSG_END)) + MSG_END;
 
             return reasoning + p.zero_or_more(content_msg) + tool_part + p.end();
         }
 
-        auto content_msg = p.optional(p.literal(TEXT_START)) + p.content(p.until(MSG_END)) +
-                           p.optional(p.literal(MSG_END));
-        return reasoning + p.zero_or_more(content_msg) + p.end();
+        auto content_msg = p.rule("content",
+            p.optional(header) + p.optional(p.literal(TEXT_START)) + p.content(p.until_one_of({MSG_END, TOOL_START})) + p.literal(MSG_END));
+        auto truncated_tail = p.optional(header) + p.optional(p.literal(TEXT_START)) + p.until(TOOL_START) + p.rest();
+        return reasoning + p.zero_or_more(content_msg) + p.optional(truncated_tail) + p.end();
     });
 
     if (include_grammar) {

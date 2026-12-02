@@ -2105,6 +2105,11 @@ static void test_inkling2_parser(const std::string & template_path, bool detaile
         .expect(message_assist)
         .run();
 
+    // Model-emitted tool marker should not leak into content when no tools are available
+    tst.test("<|content_text|>Hello, world!\nWhat's up?<|content_invoke_tool_json|>{\"name\":\"special_function\"")
+        .expect(message_assist)
+        .run();
+
     // Reasoning followed by content
     tst.test("<|content_thinking|>I'm\nthinking<|end_message|><|content_text|>Hello, world!\nWhat's up?<|end_message|>")
         .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
