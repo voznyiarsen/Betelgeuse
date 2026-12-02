@@ -8,41 +8,39 @@ Betelgeuse is a C++ inference engine based on llama.cpp. Its native Inkling engi
 mixed NVFP4, MXFP8 and BF16 checkpoint without GGUF conversion or additional target-weight
 quantisation. The engine preserves model routing and evaluates all routed experts.
 
-## Install and start
+## Configure, build, and run
 
-### Linux
+Use the top-level `Makefile` to configure, build, and run the engine from source.
 
-The v0.9.0 Linux archive targets x86-64 NVIDIA SM86. Install it for the current user:
-
-```sh
-curl -fsSL https://github.com/Betelgeuse-AI/Betelgeuse/releases/download/v0.9.0/install.sh -o install.sh
-sh install.sh
-export PATH="$HOME/.local/opt/betelgeuse/bin:$PATH"
-```
-
-Download Inkling 2 Mini and start a chat:
+### Configure
 
 ```sh
-betelgeuse pull inkling-2-mini
-betelgeuse run inkling-2-mini
+make configure
 ```
 
-`betelgeuse pull` also fetches the acceleration stack automatically (routing oracle,
-MLA latent projection, low-bit DSpark drafter). The Hugging Face repositories are:
-
-- Target checkpoint: [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
-- Routing oracle: [Betelgeuse-AI/Inkling-2-Mini-Routing-Oracle](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-Routing-Oracle)
-- MLA latent projection: [Betelgeuse-AI/Inkling-2-Mini-MLA](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-MLA)
-- Low-bit DSpark drafter: [Betelgeuse-AI/Inkling-2-Mini-DSpark](https://huggingface.co/Betelgeuse-AI/Inkling-2-Mini-DSpark)
-
-To start the OpenAI-compatible server and embedded dashboard:
+### Build
 
 ```sh
-betelgeuse serve inkling-2-mini
+make build
 ```
 
-The server listens on `http://127.0.0.1:8080`; the dashboard is at `http://127.0.0.1:8080/betelgeuse`.
-For direct use, the binaries are `bel-server` and `bel-cli`.
+This configures CMake in `build/` (Release, CUDA SM86, Inkling engine enabled) and builds `bel-server`, `bel-cli`, and `llama-ink2`.
+
+### Run
+
+Start the server with a local Inkling-2-Mini checkpoint with 16k context:
+
+```sh
+./build/bin/bel-server -m /path/to/Inkling-2-Mini -c 16896 -t 5 --host 127.0.0.1 --port 8080 --no-webui
+```
+
+Run a CLI prompt:
+
+```sh
+./build/bin/bel-cli -m /path/to/Inkling-2-Mini -c 1536 -t 5 -p "Hello, my name is" -n 128 --no-display-prompt
+```
+
+For all Makefile targets and defaults, run `make help`.
 
 ### Windows
 
@@ -74,50 +72,87 @@ For a GGUF model already on disk, start the packaged server from PowerShell:
 | Linux x86-64, CUDA 13, SM86 | Native Inkling safetensors and GGUF | Native Inkling validated on RTX 3060 12 GB; GGUF build included |
 | Windows x86-64, CUDA 12/13 | GGUF | Native MSVC/NVCC compile and package checks; runtime GPU validation depends on user hardware |
 
-The primary native Inkling target is an NVIDIA Ampere SM86 GPU, 16 GB system RAM, and an AVX2 CPU.
-The CPU routing oracle has the best performance with AVX-VNNI. Windows support in this release is
-for GGUF; the native Inkling engine and Oracle are Linux-only. Other model/backend combinations
-must be checked independently. Do not assume an upstream llama.cpp model is supported just because
-it can be loaded by a GGUF build.
+The primary native Inkling target is an **NVIDIA Ampere SM86 GPU, 16 GB system RAM, and an AVX2 CPU**.
+The CPU routing oracle has the best performance with **AVX-VNNI or AVX-512 VNNI**.
+The adapted oracle uses 512-bit `_mm512_dpbusd_epi32` kernels when `avx512vnni` is available, while retaining AVX-VNNI selection and disabling VNNI when unsupported.
+Windows support in this release is for GGUF; the native Inkling engine and oracle are Linux-only.
 
 ## Performance
 
-**Local rig measurements, not upstream release figures.** Linux x86-64; NVIDIA RTX 3060 12 GB
-(SM86); Intel Core i5-11400F with AVX-512 VNNI and no standalone AVX-VNNI; 16 GB-class
-single-channel DDR4-2933; 5 engine CPU threads. Native Inkling-2-Mini at 131,072-token context,
-imageless, greedy, non-speculative decoding with DSpark and ngram-mod off; `INK2_ORACLE=1`,
-`INK2_ORACLE_TAU=0.22`; 4,096-token prefill chunk and `--tc 1`.
+### Hardware setup
+- **Platform:** Linux x86-64.
+- **GPU:** NVIDIA RTX 3060 12 GB, NVIDIA Ampere SM86.
+- **CPU:** Intel Core i5-11400F.
+- **Memory:** 16 GB single-channel DDR4-2933.
 
-On this rig, **~37.3 tok/s poetry / ~33.4 tok/s code** with Oracle (~+8% versus ~35.8 / ~31.1
-tok/s Oracle-off), and **~785 tok/s prefill at 4,216 tokens**. The v0.8.0 and v0.9.0 results below
-are separate historical release measurements, not this rig.
+### Configuration
+- **Engine threads:** 5 CPU threads.
+- **Model:** [Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
+- **Context length:** 131,072.
+- **Decoding:** greedy, non-speculative; DSpark and ngram-mod off.
+- **Vision:** Disabled.
+- **Oracle:** `INK2_ORACLE=1`, `INK2_ORACLE_TAU=0.22`.
+- **Prefill:** 4,096-token chunk, `--tc 1`.
 
-Fresh A/B/C conversation-cache and Oracle measurements, including exact controls, per-request TTFT,
-sample statistics, raw timings, output hashes, and reproducibility notes:
-[Betelgeuse A/B/C benchmark](docs/betelgeuse-abc-benchmark.md).
+### Benchmark methodology
+- **Session:** single-session, multi-turn; 3 prompts per benchmark from `benchmark-prompts/` (`1.md` → `2.md` → `3.md`).
+- **Runs:** 3 requests per benchmark session.
+- **Decode / Prefill:** arithmetic mean ± sample SD (`n=3`).
+- **Decode Source:** `predicted_per_second`.
+- **Prefill Source:** `prompt_per_second`.
+- **TTFT source:** `timings.ttft_ms`.
 
-### v0.8.0 historical results
+### Results
 
-| Workload | Oracle enabled | Oracle disabled |
-| --- | ---: | ---: |
-| LRU cache with TTL | 48.30 tok/s | 43.35 tok/s |
-| Directed cycle detection | 47.82 tok/s | 43.99 tok/s |
-| Race-condition reasoning | 49.99 tok/s | 46.25 tok/s |
-| Token-bucket rate limiter | 48.42 tok/s | 43.76 tok/s |
-| Serializability reasoning | 48.43 tok/s | 44.14 tok/s |
-| **Median** | **48.42 tok/s** | 43.99 tok/s |
-| Mean | 48.59 tok/s | 44.50 tok/s |
-| Peak | **49.99 tok/s** | 46.25 tok/s |
-| Coherent 16K source review, 128 generated | 47.05 tok/s | 44.70 tok/s |
+#### TTFT
 
-| Prompt/startup measurement | Oracle enabled | Oracle disabled |
-| --- | ---: | ---: |
-| Server ready | 36.4 s | 39.6 s |
-| Cold uncached 16K prefill | 949.4 tok/s | 833.6 tok/s |
-| Cold first request, including arena setup | 33.2 s | 32.9 s |
-| Warm uncached 16K prefill | 1,244.8 tok/s | 1,246.9 tok/s |
-| Peak process RSS | 13,086.7 MiB | 13,137.2 MiB |
-| Peak GPU memory | 11,832 MiB | 11,832 MiB |
+| Benchmark | Conversation cache | Request 1 `1.md` TTFT (ms) | Request 2 `2.md` TTFT (ms) | Request 3 `3.md` TTFT (ms) |
+| --------- | ------------------ | -------------------------: | -------------------------: | -------------------------: |
+| **A**     | Enabled            |                  32927.500 |                   2847.400 |                   2767.400 |
+| **B**     | Enabled            |                  24396.400 |                   2853.700 |                   2771.500 |
+| **C**     | Disabled           |                  23412.400 |                   4253.300 |                   2755.100 |
+
+#### Throughput and total time
+
+| Benchmark | Oracle   | Conversation cache        | Decode (tok/s) |   Prefill (tok/s) | Time spent benchmarking (s) |
+| --------- | -------- | ------------------------- | -------------: | ----------------: | --------------------------: |
+| **A**     | Enabled  | `cache-ram=4096`, enabled | 36.722 ± 2.996 | 615.961 ± 422.613 |                      95.545 |
+| **B**     | Disabled | `cache-ram=4096`, enabled | 34.150 ± 2.896 | 638.342 ± 380.962 |                      91.051 |
+| **C**     | Enabled  | `cache-ram=0`, disabled   | 37.850 ± 3.205 | 696.594 ± 422.218 |                      89.518 |
+
+### Hardware setup from upstream Betelgeuse-AI/Betelgeuse
+
+#### v0.8.0-0.9.0
+
+- **Platform:** Linux x86-64.
+- **GPU:** NVIDIA RTX 3060 12 GB, NVIDIA Ampere SM86.
+- **CPU:** Intel Core i5-12400.
+- **Memory:** 16 GB single-channel DDR4.
+
+### Results from upstream Betelgeuse-AI/Betelgeuse
+
+#### v0.8.0
+
+| Workload                                  |  Oracle enabled | Oracle disabled |
+| ----------------------------------------- | --------------: | --------------: |
+| LRU cache with TTL                        |     48.30 tok/s |     43.35 tok/s |
+| Directed cycle detection                  |     47.82 tok/s |     43.99 tok/s |
+| Race-condition reasoning                  |     49.99 tok/s |     46.25 tok/s |
+| Token-bucket rate limiter                 |     48.42 tok/s |     43.76 tok/s |
+| Serializability reasoning                 |     48.43 tok/s |     44.14 tok/s |
+| **Median**                                | **48.42 tok/s** |     43.99 tok/s |
+| Mean                                      |     48.59 tok/s |     44.50 tok/s |
+| Peak                                      | **49.99 tok/s** |     46.25 tok/s |
+| Coherent 16K source review, 128 generated |     47.05 tok/s |     44.70 tok/s |
+
+| Prompt/startup measurement                | Oracle enabled | Oracle disabled |
+| ----------------------------------------- | -------------: | --------------: |
+| Server ready                              |         36.4 s |          39.6 s |
+| Cold uncached 16K prefill                 |    949.4 tok/s |     833.6 tok/s |
+| Cold first request, including arena setup |         33.2 s |          32.9 s |
+| Warm uncached 16K prefill                 |  1,244.8 tok/s |   1,246.9 tok/s |
+| Peak process RSS                          |   13,086.7 MiB |    13,137.2 MiB |
+| Peak GPU memory                           |     11,832 MiB |      11,832 MiB |
 
 Full v0.8.0 results and output hashes are in the
 [validation report](tools/inkling2/benchmarks/v0.8.0-release-validation/RESULTS.md).
@@ -170,50 +205,9 @@ See [GUI and TUI](docs/gui-tui.md) for remote connections, API keys and controls
 - [Dashboard and terminal monitor](docs/gui-tui.md)
 - [Full engine guide and environment settings](docs/betelgeuse.md)
 
-## Conversation cache
-
-Direct Inkling mode supports an optional host-RAM conversation cache in addition to per-request
-`cache_prompt`, which keeps the live conversation in the active slot and defaults to enabled.
-Requests that disable `cache_prompt` bypass both.
-
-- Standalone `bel-inkling2 --serve`: `--conversation-cache-mib N` enables the cache with an `N`
-  MiB host-memory budget; it is off by default (`0`). `--conversation-cache-min-tokens N` sets the
-  shortest conversation that is parked; the default is `512`.
-- `bel-server` in direct Inkling mode: explicitly setting `--cache-ram N` with `N > 0`, or
-  `cache-ram = N` in a router preset, enables the cache with an `N` MiB budget. `--cache-ram 0`
-  disables it, and leaving it unset keeps direct mode off. `cache_prompt` can still be disabled per
-  request.
-
-At each prompt end the engine saves a checkpoint in page-locked host memory, and a request that
-shares a prefix restores the longest matching parked state instead of re-reading it. Conversations
-are evicted least-recently-used under the budget. The cache uses the engine's selected KV format
-and does not change model outputs. It reduces prompt-processing time and time to first token for
-multi-turn or interleaved conversations; it does not change decode throughput, and a first request
-with no cached prefix pays the checkpoint-save cost. See `tools/inkling2/ink2_session.cuh` and
-`tools/inkling2/ink2_engine.cu` for the engine contract.
-
 ## Limitations
 
-- MLA/CISA is experimental. The documented 262K profile uses six latent visits and two native
-  attention visits; its historical retrieval result was 5/5 at 25.6 tok/s. It does not meet the
-  45-50 tok/s goal. Other ranks, bases and sparse modes are not interchangeable with its cache.
-- Native Inkling is validated on Linux CUDA SM86. Windows packages in this release support GGUF;
-  native Inkling, Oracle and its safetensors checkpoint path are not enabled there.
-- Oracle and ngram-mod are optional startup choices. Speculative methods cannot be combined.
-- Direct Inkling server mode does not support tool-call or structured-output sampling requests.
-- Image input and a CPU-resident image projector are not included.
-- The old DeepSeek-V4.1-Flash and Alpha-Orionis-XS model bundles are deprecated and unvalidated.
-- The complete v0.9.0 performance suite and 16K test have not been rerun.
-
-## Release and compatibility notes
-
-Betelgeuse v0.9.0 adds native ngram-mod, live telemetry, the embedded dashboard, `bel-monitor`,
-Hugging Face repository/revision resolution fixes, and CUDA 12/13 Windows GGUF packages where
-release CI passes. See [release notes](RELEASE_NOTES-0.9.0.md) and the detailed documentation above.
-
-v0.7-era DeepSeek-V4.1-Flash (1017) and Alpha-Orionis-XS model integrations are deprecated. Their
-bundles, flags and memory settings are not supported by v0.9.0. The llama.cpp C API and standard GGUF
-path remain available; compatibility of individual community GGUF models is not guaranteed.
+See [LIMITATIONS.md](LIMITATIONS.md).
 
 ## License
 
@@ -224,4 +218,5 @@ Inkling components retain the provenance and notices in `tools/inkling2/LICENSE.
 
 ## Star history
 
-[![Star history chart](https://api.star-history.com/svg?repos=Betelgeuse-AI/Betelgeuse&type=Date)](https://star-history.com/#Betelgeuse-AI/Betelgeuse&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=voznyiarsen/Betelgeuse&type=Date)](https://star-history.com/#voznyiarsen/Betelgeuse&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=Betelgeuse-AI/Betelgeuse&type=Date)](https://star-history.com/#Betelgeuse-AI/Betelgeuse&Date)
