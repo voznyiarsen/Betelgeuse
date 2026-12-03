@@ -1843,10 +1843,20 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
     auto result = parser.parse(ctx);
 
     if (result.fail()) {
-        // During partial parsing, return partial results if any AST nodes were captured
-        // This allows streaming to work correctly for formats like FUNC_MARKDOWN_CODE_BLOCK
-        if (is_partial && result.end > 0) {
-            // Try to extract any partial results from what was successfully parsed
+        const auto strict_parse = []() -> bool {
+            static const bool v = []() {
+                const char * env = std::getenv("BETELGEUSE_STRICT_TOOL_PARSE");
+                if (!env || !*env) return false;
+                return std::string(env) == "1" || std::string(env) == "true" || std::string(env) == "TRUE" ||
+                       std::string(env) == "on" || std::string(env) == "ON";
+            }();
+            return v;
+        }();
+
+        // Try to salvage partial results from what was successfully parsed.
+        // This avoids hard-failing agentic/tool-calling flows when a model
+        // produces malformed output (e.g. unconstrained direct-mode generation).
+        if (!strict_parse && (result.end > 0 || !is_partial)) {
             common_chat_msg msg;
             msg.role = "assistant";
             std::unique_ptr<common_chat_peg_mapper> mapper;
@@ -1860,9 +1870,31 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
             mapper->from_ast(ctx.ast, result);
 
             if (ctx.is_debug()) {
-                fprintf(stderr, "\nAST for partial parse (fail):\n%s\n", ctx.ast.dump().c_str());
+                fprintf(stderr, "\nAST for %s parse (fail):\n%s\n", is_partial ? "partial" : "full", ctx.ast.dump().c_str());
                 fflush(stderr);
             }
+
+            if (is_partial || !msg.empty()) {
+                LOG_WRN("%s: salvaged %s parse after unparsed %s output: %s\n",
+                        __func__,
+                        is_partial ? "partial" : "final",
+                        common_chat_format_name(params.format),
+                        ctx.input.substr(result.end).c_str());
+                return msg;
+            }
+
+            // Final parse with nothing salvageable: fall back to raw content
+            // instead of hard-failing the request.
+            size_t start = result.end;
+            const size_t prompt_len = params.generation_prompt.text.size();
+            if (start < prompt_len) {
+                start = prompt_len;
+            }
+            msg.content = ctx.input.substr(start);
+            LOG_WRN("%s: falling back to raw content after unparsed %s output: %s\n",
+                    __func__,
+                    common_chat_format_name(params.format),
+                    ctx.input.c_str());
             return msg;
         }
         LOG_WRN("%s: unparsed %s output: %s\n", __func__, common_chat_format_name(params.format), ctx.input.substr(result.end).c_str());
