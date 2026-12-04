@@ -69,9 +69,9 @@ Code anchors:
 
 ## Visualization
 
-![KV grow and expert pools](./assets/kv-grow-experts.gif)
+<video controls width="900" src="./assets/kv-grow-experts.mp4"></video>
 
-![Detailed KV grow visualization](./assets/kv-cache-grow-visualization.gif)
+<video controls width="900" src="./assets/kv-cache-grow-visualization.mp4"></video>
 
 ## What "unmapped KV" means
 

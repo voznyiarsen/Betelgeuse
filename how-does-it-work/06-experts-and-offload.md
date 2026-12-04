@@ -53,7 +53,7 @@ Two key functions control dynamic pool sizing:
 
 ## Visualization
 
-![Expert pools and VRAM](./assets/expert-pool-vram.gif)
+<video controls width="900" src="./assets/expert-pool-vram.mp4"></video>
 
 ## Offload modes and related mechanisms
 
