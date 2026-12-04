@@ -10,7 +10,7 @@ At a high level, Betelgeuse sits between a client and model weights:
 4. Tokens are streamed or returned as a final response.
 5. Telemetry endpoints report runtime stats.
 
-![Architecture](./assets/architecture.gif)
+![Architecture](./assets/architecture.png)
 
 ## Main runtime components
 

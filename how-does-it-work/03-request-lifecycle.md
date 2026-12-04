@@ -2,7 +2,7 @@
 
 This page follows a request from "user sends a message" to "model returns tokens".
 
-![Request lifecycle](./assets/request-lifecycle.gif)
+![Request lifecycle](./assets/request-lifecycle.png)
 
 ## 1. Client sends a request
 

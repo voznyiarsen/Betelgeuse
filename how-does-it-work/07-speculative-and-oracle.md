@@ -17,7 +17,7 @@ Speculative decoding tries a shortcut:
 
 If guesses are good, you gain speed. If guesses are bad, you waste some work.
 
-![Speculative decoding](./assets/speculative-decoding.gif)
+![Speculative decoding](./assets/speculative-decoding.png)
 
 ## Betelgeuse speculative methods
 

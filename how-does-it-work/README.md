@@ -39,9 +39,9 @@ It is written for two audiences at once:
 
 ## Visual map
 
-![Betelgeuse high-level architecture](./assets/architecture.gif)
+![Betelgeuse high-level architecture](./assets/architecture.png)
 
-![Direct-mode request lifecycle](./assets/request-lifecycle.gif)
+![Direct-mode request lifecycle](./assets/request-lifecycle.png)
 
 ## Source map
 
