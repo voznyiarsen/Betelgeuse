@@ -8,7 +8,6 @@ add_library(ink2-engine STATIC
     ink2_image.cpp
     ink2_embedded.cpp
     ink2_oracle.cpp)
-set_source_files_properties(ink2_oracle.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl;-mavx512vnni;-mavx2;-mfma")
 target_include_directories(ink2-engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ink2-engine PUBLIC CUDA::cublas CUDA::cudart Threads::Threads)
 target_link_libraries(ink2-engine PRIVATE ${CMAKE_DL_LIBS})
