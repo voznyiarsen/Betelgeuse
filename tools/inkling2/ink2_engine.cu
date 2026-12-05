@@ -6307,13 +6307,27 @@ void forward_device() {
     if (orc_pre) CK(cudaStreamWaitEvent(cudaStreamPerThread, E.ev_pf_done, 0));
     if (run_promote) promote_join();
 }
+
+static void graph_end_instantiate(cudaGraphExec_t* exec, cudaGraph_t* out_graph, const char* name) {
+    cudaGraph_t g = nullptr;
+    CK(cudaStreamEndCapture(cudaStreamPerThread, &g));
+    size_t nodes = 0;
+    CK(cudaGraphGetNodes(g, nullptr, &nodes));
+    if (nodes == 0) {
+        cudaGraphDestroy(g);
+        std::fprintf(stderr, "CUDA graph capture '%s': captured zero nodes\n", name);
+        std::abort();
+    }
+    CK(cudaGraphInstantiate(exec, g, 0));
+    if (out_graph) *out_graph = g;
+    else CK(cudaGraphDestroy(g));
+}
+
 void capture_decode_graph() {
     if (!E.graph || E.exec) return;
-    cudaGraph_t g;
     CK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeRelaxed));
     forward_device();
-    CK(cudaStreamEndCapture(cudaStreamPerThread, &g));
-    CK(cudaGraphInstantiate(&E.exec, g, 0));
+    graph_end_instantiate(&E.exec, nullptr, "decode");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -8171,12 +8185,9 @@ void draft_run(int tok, int p, int skip = -1) {
     }
     CK(cudaMemcpyToSymbolAsync(d_vpos, &p, 4, 0, cudaMemcpyHostToDevice, cudaStreamPerThread));
     if (!g_draft_exec) {
-        cudaGraph_t g;
         CK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeRelaxed));
         draft_device(-1, width, skip);
-        CK(cudaStreamEndCapture(cudaStreamPerThread, &g));
-        CK(cudaGraphInstantiate(&g_draft_exec, g, 0));
-        CK(cudaGraphDestroy(g));
+        graph_end_instantiate(&g_draft_exec, nullptr, "draft");
         graph_skip = skip;
     }
     CK(cudaGraphLaunch(g_draft_exec, cudaStreamPerThread));
@@ -8271,11 +8282,9 @@ void forward_prefill(const int* toks, int T, int pos0, float* all) {
         cudaGraphExec_t& x = g_vexec[T][PF.rows_copy ? 1 : 0];
         CK(cudaMemcpyToSymbolAsync(d_vpos, &pos0, 4, 0, cudaMemcpyHostToDevice, cudaStreamPerThread));
         if (!x) {
-            cudaGraph_t g;
             CK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeRelaxed));
             forward_prefill_device(T, -1, nullptr);
-            CK(cudaStreamEndCapture(cudaStreamPerThread, &g));
-            CK(cudaGraphInstantiate(&x, g, 0));
+            graph_end_instantiate(&x, nullptr, "verify-prefill");
             if (small_spec_graph) std::fprintf(stderr, "INK2_VERIFY_GRAPH rows=%d rows_copy=%d captured\n", T, PF.rows_copy);
         }
         CK(cudaGraphLaunch(x, cudaStreamPerThread));
@@ -8421,10 +8430,17 @@ bool verify_run(const int* ids, int T, int pos, int skip, bool copy_logits, int*
         if (!g_batch_exec) {
             size_t fr0 = 0, fr1 = 0, tot = 0;
             CK(cudaMemGetInfo(&fr0, &tot));
-            cudaGraph_t graph;
+            cudaGraph_t graph = nullptr;
             CK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeRelaxed));
             verify_device(T, copy_logits);
             CK(cudaStreamEndCapture(cudaStreamPerThread, &graph));
+            size_t nodes = 0;
+            CK(cudaGraphGetNodes(graph, nullptr, &nodes));
+            if (nodes == 0) {
+                CK(cudaGraphDestroy(graph));
+                std::fprintf(stderr, "CUDA graph capture 'verify-batch': captured zero nodes\n");
+                std::abort();
+            }
             const cudaError_t result = cudaGraphInstantiate(&g_batch_exec, graph, 0);
             CK(cudaGraphDestroy(graph));
             if (result == cudaErrorMemoryAllocation) {
@@ -9013,11 +9029,9 @@ int ink2_engine_main(int argc, char** argv) {
             forward_device();
         } else {
             if (!E.exec) {   // built once: every launch reads the position from E.d_pos
-                cudaGraph_t g;
                 CK(cudaStreamBeginCapture(cudaStreamPerThread, cudaStreamCaptureModeRelaxed));
                 forward_device();
-                CK(cudaStreamEndCapture(cudaStreamPerThread, &g));
-                CK(cudaGraphInstantiate(&E.exec, g, 0));
+                graph_end_instantiate(&E.exec, nullptr, "decode-step");
             }
             CK(cudaGraphLaunch(E.exec, cudaStreamPerThread));
         }
