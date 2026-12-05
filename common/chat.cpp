@@ -1843,15 +1843,16 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
     auto result = parser.parse(ctx);
 
     if (result.fail()) {
-        const auto strict_parse = []() -> bool {
-            static const bool v = []() {
-                const char * env = std::getenv("BETELGEUSE_STRICT_TOOL_PARSE");
-                if (!env || !*env) return false;
-                return std::string(env) == "1" || std::string(env) == "true" || std::string(env) == "TRUE" ||
-                       std::string(env) == "on" || std::string(env) == "ON";
-            }();
-            return v;
+        const auto strict_parse = [&]() -> bool {
+            const char * env = std::getenv("BETELGEUSE_STRICT_TOOL_PARSE");
+            if (!env || !*env) return false;
+            return std::string(env) == "1" || std::string(env) == "true" || std::string(env) == "TRUE" ||
+                   std::string(env) == "on" || std::string(env) == "ON";
         }();
+        const auto log_preview = [](const std::string & text, size_t max_chars = 256) -> std::string {
+            if (text.size() <= max_chars) return text;
+            return text.substr(0, max_chars) + "...<truncated>";
+        };
 
         // Try to salvage partial results from what was successfully parsed.
         // This avoids hard-failing agentic/tool-calling flows when a model
@@ -1875,11 +1876,13 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
             }
 
             if (is_partial || !msg.empty()) {
-                LOG_WRN("%s: salvaged %s parse after unparsed %s output: %s\n",
+                const std::string tail = ctx.input.substr(std::min(result.end, ctx.input.size()));
+                LOG_WRN("%s: salvaged %s parse after unparsed %s output (tail %zu chars): %s\n",
                         __func__,
                         is_partial ? "partial" : "final",
                         common_chat_format_name(params.format),
-                        ctx.input.substr(result.end).c_str());
+                        tail.size(),
+                        log_preview(tail).c_str());
                 return msg;
             }
 
@@ -1891,13 +1894,16 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
                 start = prompt_len;
             }
             msg.content = ctx.input.substr(start);
-            LOG_WRN("%s: falling back to raw content after unparsed %s output: %s\n",
+            LOG_WRN("%s: falling back to raw content after unparsed %s output (input %zu chars, start %zu)\n",
                     __func__,
                     common_chat_format_name(params.format),
-                    ctx.input.c_str());
+                    ctx.input.size(),
+                    start);
+            LOG_DBG("%s: raw-content fallback preview: %s\n", __func__, log_preview(msg.content).c_str());
             return msg;
         }
-        LOG_WRN("%s: unparsed %s output: %s\n", __func__, common_chat_format_name(params.format), ctx.input.substr(result.end).c_str());
+        const std::string tail = ctx.input.substr(std::min(result.end, ctx.input.size()));
+        LOG_WRN("%s: unparsed %s output (tail %zu chars): %s\n", __func__, common_chat_format_name(params.format), tail.size(), log_preview(tail).c_str());
         LOG_DBG("%s: full %s output triggering error:\n=== BEGIN ===\n%s\n=== END ===\n", __func__, common_chat_format_name(params.format), ctx.input.c_str());
         throw std::runtime_error(std::string("The model produced output that does not match the expected ") + common_chat_format_name(params.format) + " format");
     }
