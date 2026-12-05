@@ -5321,34 +5321,78 @@ void gpu_fetch_enable() {
             E.oracle_pin_mx_tau = 0.28f;
             if (!std::getenv("INK2_ORACLE_FETCH_BLOCKS")) E.oracle_fetch_blocks = 2;
         }
+        auto env_f = [&](const char * name, float & out, float lo, float hi) {
+            if (const char* p = std::getenv(name); p && p[0]) {
+                char * end = nullptr;
+                errno = 0;
+                const float v = std::strtof(p, &end);
+                if (errno != 0 || end == p || !std::isfinite(v) || v < lo || v > hi) {
+                    std::fprintf(stderr, "oracle: ignoring invalid %s=%s (expected [%g,%g])\n", name, p, lo, hi);
+                } else {
+                    out = v;
+                }
+            }
+        };
+        auto env_i = [&](const char * name, int & out, int lo, int hi) {
+            if (const char* p = std::getenv(name); p && p[0]) {
+                char * end = nullptr;
+                errno = 0;
+                const long v = std::strtol(p, &end, 10);
+                if (errno != 0 || end == p || v < lo || v > hi) {
+                    std::fprintf(stderr, "oracle: ignoring invalid %s=%s (expected [%d,%d])\n", name, p, lo, hi);
+                } else {
+                    out = (int) v;
+                }
+            }
+        };
+        auto env_mb = [&](const char * name, size_t & out) {
+            if (const char* p = std::getenv(name); p && p[0]) {
+                char * end = nullptr;
+                errno = 0;
+                const double v = std::strtod(p, &end);
+                if (errno != 0 || end == p || !std::isfinite(v) || v < 0.0 || v > 1024.0 * 1024.0) {
+                    std::fprintf(stderr, "oracle: ignoring invalid %s=%s (expected MiB >= 0)\n", name, p);
+                } else {
+                    out = (size_t) (v * 1e6);
+                }
+            }
+        };
+
         if (const char* p = std::getenv("INK2_ORACLE_CODA"); p && p[0]) ocfg.coda_path = p;
         if (const char* p = std::getenv("INK2_ORACLE_PRE"); p && p[0]) ocfg.pre_path = p;
         if (const char* p = std::getenv("INK2_ORACLE_MODE"); p && p[0]) {
             const std::string m(p);
             if (m == "coda") { ocfg.enable_coda = true; ocfg.enable_pre = false; }
             else if (m == "pre") { ocfg.enable_coda = false; ocfg.enable_pre = true; }
+            else std::fprintf(stderr, "oracle: ignoring invalid INK2_ORACLE_MODE=%s (expected coda|pre)\n", p);
         }
         if (const char* p = std::getenv("INK2_ORACLE_TAU"); p && p[0]) {
-            const float tv = std::strtof(p, nullptr);
-            ocfg.tau_pre = ocfg.tau_coda_nv = ocfg.tau_coda_mx = tv;
+            char * end = nullptr;
+            errno = 0;
+            const float tv = std::strtof(p, &end);
+            if (errno != 0 || end == p || !std::isfinite(tv) || tv < 0.0f || tv > 1.0f) {
+                std::fprintf(stderr, "oracle: ignoring invalid INK2_ORACLE_TAU=%s (expected [0,1])\n", p);
+            } else {
+                ocfg.tau_pre = ocfg.tau_coda_nv = ocfg.tau_coda_mx = tv;
+            }
         }
-        if (const char* p = std::getenv("INK2_ORACLE_TAU_PRE"); p && p[0]) ocfg.tau_pre = std::strtof(p, nullptr);
-        if (const char* p = std::getenv("INK2_ORACLE_TAU_PRE2"); p && p[0]) ocfg.tau_pre2 = std::strtof(p, nullptr);
-        if (const char* p = std::getenv("INK2_ORACLE_TAU_CNV"); p && p[0]) ocfg.tau_coda_nv = std::strtof(p, nullptr);
-        if (const char* p = std::getenv("INK2_ORACLE_TAU_MX"); p && p[0]) ocfg.tau_coda_mx = std::strtof(p, nullptr);
-        if (const char* p = std::getenv("INK2_ORACLE_PIN_MX_TAU"); p && p[0]) E.oracle_pin_mx_tau = std::strtof(p, nullptr);
+        env_f("INK2_ORACLE_TAU_PRE", ocfg.tau_pre, 0.0f, 1.0f);
+        env_f("INK2_ORACLE_TAU_PRE2", ocfg.tau_pre2, 0.0f, 1.0f);
+        env_f("INK2_ORACLE_TAU_CNV", ocfg.tau_coda_nv, 0.0f, 1.0f);
+        env_f("INK2_ORACLE_TAU_MX", ocfg.tau_coda_mx, 0.0f, 1.0f);
+        env_f("INK2_ORACLE_PIN_MX_TAU", E.oracle_pin_mx_tau, 0.0f, 1.0f);
         if (const char* p = std::getenv("INK2_ORACLE_PRE2"); p && p[0]) E.oracle_pre2 = std::atoi(p) != 0;
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_PRE2_MB"); p && p[0]) ocfg.max_pre2_bytes = (size_t) (std::strtod(p, nullptr) * 1e6);
-        if (const char* p = std::getenv("INK2_ORACLE_EVICT_W"); p && p[0]) ocfg.evict_bonus_w = std::strtof(p, nullptr);
-        if (const char* p = std::getenv("INK2_ORACLE_CODA_TAP"); p && p[0]) ocfg.coda_tap1 = std::atoi(p);
-        else if (ocfg.coda_path.find("tap03") != std::string::npos) ocfg.coda_tap1 = 3;
-        if (const char* p = std::getenv("INK2_ORACLE_THREADS"); p && p[0]) ocfg.threads = std::max(1, std::atoi(p));
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_PRE_MB"); p && p[0]) ocfg.max_pre_bytes = (size_t) (std::strtod(p, nullptr) * 1e6);
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_CODA_MB"); p && p[0]) ocfg.max_coda_bytes = (size_t) (std::strtod(p, nullptr) * 1e6);
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_CODA_MX_MB"); p && p[0]) ocfg.max_coda_mx_bytes = (size_t) (std::strtod(p, nullptr) * 1e6);
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_PRE_L"); p && p[0]) ocfg.max_pre_per_l = std::atoi(p);
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_CNV_L"); p && p[0]) ocfg.max_coda_nv_per_l = std::atoi(p);
-        if (const char* p = std::getenv("INK2_ORACLE_MAX_CMX_L"); p && p[0]) ocfg.max_coda_mx_per_l = std::atoi(p);
+        env_mb("INK2_ORACLE_MAX_PRE2_MB", ocfg.max_pre2_bytes);
+        env_f("INK2_ORACLE_EVICT_W", ocfg.evict_bonus_w, 0.0f, 1000.0f);
+        env_i("INK2_ORACLE_CODA_TAP", ocfg.coda_tap1, 0, 128);
+        if (ocfg.coda_path.find("tap03") != std::string::npos && !std::getenv("INK2_ORACLE_CODA_TAP")) ocfg.coda_tap1 = 3;
+        env_i("INK2_ORACLE_THREADS", ocfg.threads, 1, 256);
+        env_mb("INK2_ORACLE_MAX_PRE_MB", ocfg.max_pre_bytes);
+        env_mb("INK2_ORACLE_MAX_CODA_MB", ocfg.max_coda_bytes);
+        env_mb("INK2_ORACLE_MAX_CODA_MX_MB", ocfg.max_coda_mx_bytes);
+        env_i("INK2_ORACLE_MAX_PRE_L", ocfg.max_pre_per_l, 0, 256);
+        env_i("INK2_ORACLE_MAX_CNV_L", ocfg.max_coda_nv_per_l, 0, 256);
+        env_i("INK2_ORACLE_MAX_CMX_L", ocfg.max_coda_mx_per_l, 0, 256);
 
         E.oracle_rt = new ink2oracle::ConveyorRuntime();
         if (E.oracle_rt->init(ocfg, E.oracle_io_h, h_rb.data(), E.oracle_batch_io_h)) {
@@ -5362,6 +5406,13 @@ void gpu_fetch_enable() {
         } else {
             delete E.oracle_rt;
             E.oracle_rt = nullptr;
+            if (E.ev_pf_start)  { cudaEventDestroy(E.ev_pf_start);  E.ev_pf_start = nullptr; }
+            if (E.ev_pf_done)   { cudaEventDestroy(E.ev_pf_done);   E.ev_pf_done = nullptr; }
+            if (E.ev_pre_start) { cudaEventDestroy(E.ev_pre_start); E.ev_pre_start = nullptr; }
+            if (E.ev_pre_done)  { cudaEventDestroy(E.ev_pre_done);  E.ev_pre_done = nullptr; }
+            if (E.oracle_io_h)       { cudaFreeHost(E.oracle_io_h);       E.oracle_io_h = nullptr; E.oracle_io_d = nullptr; }
+            if (E.oracle_batch_io_h) { cudaFreeHost(E.oracle_batch_io_h); E.oracle_batch_io_h = nullptr; E.oracle_batch_io_d = nullptr; }
+            E.oracle_on = false;
             std::fprintf(stderr, "oracle conveyor: disabled (weight load failed)\n");
         }
     }
