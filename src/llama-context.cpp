@@ -25,29 +25,29 @@
 #include "llama.h"
 
 #include <algorithm>
-#include <cinttypes>
 #include <chrono>
-#include <algorithm>
+#include <cinttypes>
 #include <climits>
+#include <cmath>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <vector>
+
 #include <cuda_runtime.h>
-#include <linux/io_uring.h>
 #include <liburing.h>
+#include <linux/io_uring.h>
 #include <linux/ioprio.h>
 
 static thread_local double moe_diag_publish_ms = 0.0;
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <stdexcept>
-#include <unordered_map>
-#include <cstdlib>
-#include <vector>
-#include <csignal>
 #ifndef _WIN32
 #include <execinfo.h>
 #endif
