@@ -5,6 +5,9 @@
 #include "server-context.h"
 #include <atomic>
 #include <thread>
+#include <cerrno>
+#include <cstring>
+#include <unistd.h>
 #include "base64.hpp"
 #include "server-chat.h"
 #include "server-common.h"
@@ -4506,6 +4509,16 @@ private:
             std::string error;
             bool invalid_token = false;
             bool ok = false;
+            struct image_paths_guard {
+                const std::vector<std::string> & paths;
+                ~image_paths_guard() {
+                    for (const auto & img_path : paths) {
+                        std::error_code ec;
+                        std::filesystem::remove(img_path, ec);
+                    }
+                }
+            } image_cleanup{slot.task->image_paths};
+
             queue_tasks.yield_to_queue([&]() {
                 ok = direct_worker->generate(prompt, max_new, slot.task->params.cache_prompt, slot.task->params.sampling,
                     slot.task->image_paths,
@@ -4535,12 +4548,6 @@ private:
                     (error.empty() ? "direct checkpoint generation failed" : error));
                 slot.release();
                 return;
-            }
-
-            // cleanup temp image files
-            for (const auto & img_path : slot.task->image_paths) {
-                std::error_code ec;
-                std::filesystem::remove(img_path, ec);
             }
 
             slot.stats.n_prompt_processed = result.prompt_tokens_processed;
@@ -6473,22 +6480,75 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
         // Direct Inkling vision: save extracted image files to temp paths and
         // replace media markers with IMAGE_TOKEN (200054) placeholders.
-        std::vector<std::string> direct_image_paths;
+        struct direct_image_files_guard {
+            std::vector<std::string> paths;
+            bool dismiss = false;
+            ~direct_image_files_guard() {
+                if (dismiss) return;
+                for (const auto & p : paths) {
+                    std::error_code ec;
+                    std::filesystem::remove(p, ec);
+                }
+            }
+        } direct_image_files;
+
         std::string modified_prompt;
         if (ctx_server.direct_backend && !files.empty()) {
+            if (!prompt.is_string()) {
+                res->error(format_error_response("direct checkpoint vision requires a string prompt", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
             const std::string media_marker = get_media_marker();
-            std::string prompt_str = prompt.is_string() ? prompt.get<std::string>() : "";
+            std::string prompt_str = prompt.get<std::string>();
+            size_t marker_count = 0;
+            for (size_t p = prompt_str.find(media_marker); p != std::string::npos; p = prompt_str.find(media_marker, p + media_marker.size())) {
+                ++marker_count;
+            }
+            if (marker_count != files.size()) {
+                res->error(format_error_response(
+                    "direct checkpoint vision image count does not match prompt image markers",
+                    ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
             std::filesystem::create_directories("/tmp/opencode");
             for (size_t i = 0; i < files.size(); i++) {
-                std::string tmp_path = "/tmp/opencode/inkling_img_" + std::to_string(ggml_time_ms()) + "_" + std::to_string(i) + ".bin";
-                std::ofstream f(tmp_path, std::ios::binary);
-                if (f) {
-                    f.write(reinterpret_cast<const char *>(files[i].data()), files[i].size());
-                    f.close();
-                    direct_image_paths.push_back(tmp_path);
-                } else {
-                    SRV_ERR("failed to write temp image file: %s\n", tmp_path.c_str());
+                std::string tmp_path = "/tmp/opencode/inkling_img_XXXXXX";
+                std::vector<char> tmpl(tmp_path.begin(), tmp_path.end());
+                tmpl.push_back('\0');
+                const int fd = mkstemp(tmpl.data());
+                if (fd == -1) {
+                    SRV_ERR("failed to create temp image file: %s\n", strerror(errno));
+                    res->error(format_error_response("failed to create temp image file", ERROR_TYPE_SERVER));
+                    return res;
                 }
+                tmp_path.assign(tmpl.data());
+                close(fd);
+                std::ofstream f(tmp_path, std::ios::binary);
+                if (!f) {
+                    SRV_ERR("failed to open temp image file %s: %s\n", tmp_path.c_str(), strerror(errno));
+                    std::error_code ec;
+                    std::filesystem::remove(tmp_path, ec);
+                    res->error(format_error_response("failed to write temp image file", ERROR_TYPE_SERVER));
+                    return res;
+                }
+                f.write(reinterpret_cast<const char *>(files[i].data()), files[i].size());
+                if (!f.good()) {
+                    SRV_ERR("failed to write temp image file %s: %s\n", tmp_path.c_str(), strerror(errno));
+                    f.close();
+                    std::error_code ec;
+                    std::filesystem::remove(tmp_path, ec);
+                    res->error(format_error_response("failed to write temp image file", ERROR_TYPE_SERVER));
+                    return res;
+                }
+                f.close();
+                if (f.fail()) {
+                    SRV_ERR("failed to close temp image file %s: %s\n", tmp_path.c_str(), strerror(errno));
+                    std::error_code ec;
+                    std::filesystem::remove(tmp_path, ec);
+                    res->error(format_error_response("failed to write temp image file", ERROR_TYPE_SERVER));
+                    return res;
+                }
+                direct_image_files.paths.push_back(tmp_path);
             }
             // Replace media markers with IMAGE_TOKEN placeholder (200054)
             size_t pos = 0;
@@ -6496,10 +6556,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 prompt_str.replace(pos, media_marker.size(), "<|unused_200054|>");
                 pos += strlen("<|unused_200054|>");
             }
-            // store modified prompt in a mutable copy for tokenization
-            if (prompt.is_string()) {
-                modified_prompt = prompt_str;
-            }
+            modified_prompt = prompt_str;
         }
 
         json prompt_to_use_json = (ctx_server.direct_backend && !files.empty() && !modified_prompt.empty())
@@ -6521,9 +6578,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.id = rd.get_new_id();
 
             task.tokens = std::move(inputs[i]);
-            if (ctx_server.direct_backend) {
-                task.image_paths = direct_image_paths;
-            }
             task.params = server_schema::eval_llama_cmpl_schema(
                     ctx_server.vocab,
                     params,
@@ -6551,7 +6605,18 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             tasks.push_back(std::move(task));
         }
 
+        if (!direct_image_files.paths.empty()) {
+            if (!ctx_server.direct_backend || tasks.size() != 1) {
+                res->error(format_error_response("direct checkpoint vision requires a single direct-backend task", ERROR_TYPE_INVALID_REQUEST));
+                return res;
+            }
+            tasks[0].image_paths = direct_image_files.paths;
+        }
         rd.post_tasks(std::move(tasks), chat_session);
+        if (!direct_image_files.paths.empty()) {
+            // posted successfully: slot/task cleanup owns the temp files now
+            direct_image_files.dismiss = true;
+        }
     } catch (const std::exception & e) {
         res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
         return res;
